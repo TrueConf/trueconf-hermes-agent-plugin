@@ -4179,14 +4179,17 @@ async def _clarify_without_command_id(registered_plugin, monkeypatch) -> None:
     await adapter.disconnect()
 
 
-def test_exec_approval_button_resolves_only_in_its_source_chat(
+@pytest.mark.parametrize(("choice", "acknowledgment"), [("once", "Approved"), ("deny", "Denied")])
+def test_exec_approval_button_resolves_once_and_removes_buttons_in_its_source_chat(
     registered_plugin,
     monkeypatch: pytest.MonkeyPatch,
+    choice: str,
+    acknowledgment: str,
 ) -> None:
-    asyncio.run(_exec_approval_button_chat_binding(registered_plugin, monkeypatch))
+    asyncio.run(_exec_approval_button_chat_binding(registered_plugin, monkeypatch, choice, acknowledgment))
 
 
-async def _exec_approval_button_chat_binding(registered_plugin, monkeypatch) -> None:
+async def _exec_approval_button_chat_binding(registered_plugin, monkeypatch, choice, acknowledgment) -> None:
     from tools import approval
     from trueconf.types.responses.send_message_response import SendMessageResponse
 
@@ -4225,20 +4228,35 @@ async def _exec_approval_button_chat_binding(registered_plugin, monkeypatch) -> 
     ]
 
     answers = []
+    edits = []
 
-    class WrongChatCallback:
+    class Callback:
         command = "hermes"
-        custom_data = "approval:1:once"
+        custom_data = next(button.custom_data for button in buttons if button.custom_data.endswith(f":{choice}"))
         command_id = "cb-2"
-        chat = SimpleNamespace(chat_id="chat-2")
+
+        def __init__(self, chat_id):
+            self.chat = SimpleNamespace(chat_id=chat_id)
 
         async def answer(self, **kwargs):
             answers.append(kwargs["text"])
 
-    await adapter._handle_trueconf_callback(WrongChatCallback(), adapter._generation)
+        async def edit_message(self, **kwargs):
+            assert resolved == [("session-1", choice)]
+            edits.append(kwargs)
 
+    await adapter._handle_trueconf_callback(Callback("chat-2"), adapter._generation)
     assert resolved == []
+    assert edits == []
     assert answers == ["This prompt has expired"]
+
+    callback = Callback("chat-1")
+    await adapter._handle_trueconf_callback(callback, adapter._generation)
+    await adapter._handle_trueconf_callback(callback, adapter._generation)
+
+    assert resolved == [("session-1", choice)]
+    assert edits == [{"buttons": None}]
+    assert answers == ["This prompt has expired", acknowledgment, "This prompt has expired"]
     await adapter.disconnect()
 
 

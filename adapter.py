@@ -1493,6 +1493,11 @@ class TrueConfAdapter(BasePlatformAdapter):
                 if resolved
                 else "This prompt has expired",
             )
+            if resolved:
+                try:
+                    await callback.edit_message(buttons=None)
+                except Exception as error:
+                    _LOGGER.warning("Could not remove TrueConf approval buttons: %s", type(error).__name__)
             return
 
         if kind == "slash":
