@@ -24,7 +24,7 @@ from gateway.platforms.base import (
     validate_inbound_media_size,
 )
 from gateway.platforms.base import MessageType as HermesMessageType
-from gateway.status import acquire_scoped_lock, release_scoped_lock
+from gateway.status import acquire_scoped_lock
 from trueconf import (
     Bot,
     Dispatcher,
@@ -52,6 +52,11 @@ from trueconf.utils import ChatActivitySender, safe_split_text
 
 from . import _get_secret
 from .formatter import render_trueconf_html
+
+try:
+    from gateway.status import release_scoped_lock
+except ImportError:
+    from gateway.status_scoped_locks import release_scoped_lock
 
 _LOGGER = logging.getLogger(__name__)
 _OBSERVED_CONTEXT_HEADER = (
