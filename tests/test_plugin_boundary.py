@@ -373,6 +373,45 @@ print(json.dumps({
     }
 
 
+def test_first_start_refreshes_typing_extensions_after_lazy_install(
+    tmp_path: Path,
+) -> None:
+    result = run_hermes_probe(
+        tmp_path,
+        """
+import json
+from types import SimpleNamespace
+import typing_extensions
+from hermes_cli.plugins import discover_plugins
+from gateway.config import PlatformConfig
+from gateway.platform_registry import platform_registry
+import tools.lazy_deps
+
+discover_plugins(force=True)
+entry = platform_registry.get("trueconf")
+# Model Hermes holding the pre-upgrade module while pip has updated its file.
+del typing_extensions.sentinel
+calls = []
+def install_specs(specs, *, timeout):
+    calls.append(specs)
+    return SimpleNamespace(ok=True, reason="")
+tools.lazy_deps.install_specs = install_specs
+entry.validate_config = lambda config: True
+adapter = platform_registry.create_adapter("trueconf", PlatformConfig())
+print(json.dumps({
+    "created": adapter is not None,
+    "sentinel_available": hasattr(typing_extensions, "sentinel"),
+    "installs": len(calls),
+}))
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "created": True,
+        "sentinel_available": True,
+        "installs": 1,
+    }, result.stderr
+
 
 def test_outdated_sdk_is_reported_as_unavailable(tmp_path: Path) -> None:
     result = run_hermes_probe(
