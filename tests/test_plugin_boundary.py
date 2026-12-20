@@ -23,7 +23,7 @@ def test_pyproject_matches_plugin_runtime_and_release_contract() -> None:
         (PROJECT_ROOT / "plugin.yaml").read_text(encoding="utf-8")
     )
 
-    assert project_data["project"]["version"] == manifest["version"] == "1.0.1"
+    assert project_data["project"]["version"] == manifest["version"] == "1.0.2"
     assert project_data["project"]["requires-python"] == ">=3.11,<3.15"
     assert "python-trueconf-bot>=1.5.3,<2" in project_data["project"]["dependencies"]
     assert "mistune>=3,<4" in project_data["project"]["dependencies"]
