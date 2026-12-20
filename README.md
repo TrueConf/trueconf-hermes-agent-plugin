@@ -47,8 +47,8 @@ messages. When speech recognition is enabled, Hermes transcribes voice
 messages using local `faster-whisper`.[^voice]
 
 This guide covers installing and configuring **plugin 1.0.0**. The plugin
-targets **Hermes Agent v0.21.0 and v0.23.4**; compatibility with other Hermes
-versions has not yet been tested.
+targets **Hermes Agent v0.21.0, v0.22.x, and v0.23.4**; compatibility with other
+Hermes versions has not yet been tested.
 
 ## Contents
 
@@ -416,7 +416,7 @@ Known limitations to keep in mind:
 
 | Limitation | What it means |
 |---|---|
-| Tested with Hermes v0.21.0 and v0.23.4 | Compatibility with other Hermes versions is not guaranteed. |
+| Tested with Hermes v0.21.0 and v0.23.4; v0.22.x is supported (issue #1 fixed in v1.0.2) | Compatibility with other Hermes versions is not guaranteed. |
 | SDK `>=1.5.6,<2` | Earlier `python-trueconf-bot` versions and the 2.x series are unsupported. |
 | Outgoing video and voice messages | Delivered as file attachments rather than dedicated TrueConf video or voice messages. |
 | Maximum 4096 visible characters per message | Long replies are automatically split into a chain. Attachment captions are not split. |
@@ -549,7 +549,7 @@ For user configuration of release 1.0.0, follow this guide.
 
 The project is licensed under [BSD-3-Clause-Clear](LICENSE).
 
-[^dependencies]: On Hermes v0.21.x, automatic installation depends on the `security.allow_lazy_installs` setting: the plugin checks the SDK and Mistune versions when the platform starts and, if needed, installs them into the gateway environment. On Hermes v0.23.4+, the Hermes package manager installs the dependencies declared in `plugin.yaml`/`pyproject.toml` when the plugin is installed, enabled, or updated; if they are missing, re-enable the plugin or run `hermes pm repair` and restart Hermes. If installation is disallowed or fails, install the dependencies manually.
+[^dependencies]: On older Hermes versions without the PM package manager (v0.21.x/v0.22.x), automatic installation depends on the `security.allow_lazy_installs` setting: the plugin checks the SDK and Mistune versions when the platform starts and, if needed, installs them into the gateway environment. On Hermes v0.23.4+, the Hermes package manager installs the dependencies declared in `plugin.yaml`/`pyproject.toml` when the plugin is installed, enabled, or updated; if they are missing, re-enable the plugin or run `hermes pm repair` and restart Hermes. If installation is disallowed or fails, install the dependencies manually.
 
 [^tls]: TLS protects the connection; certificate verification confirms that you are connected to the intended server. During installation, `TRUECONF_VERIFY_SSL` accepts `true`, `false`, or a path to a readable CA bundle. For a private PKI, use its CA bundle and keep verification enabled.
 
