@@ -10,7 +10,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 HERMES_ROOT = PROJECT_ROOT / "hermes-agent"
-MINIMUM_SDK_VERSION = "1.5.3"
+MINIMUM_SDK_VERSION = "1.5.6"
 
 
 def test_pyproject_matches_plugin_runtime_and_release_contract() -> None:
@@ -23,13 +23,13 @@ def test_pyproject_matches_plugin_runtime_and_release_contract() -> None:
         (PROJECT_ROOT / "plugin.yaml").read_text(encoding="utf-8")
     )
 
-    assert project_data["project"]["version"] == manifest["version"] == "1.0.2"
+    assert project_data["project"]["version"] == manifest["version"] == "1.0.3"
     assert project_data["project"]["requires-python"] == ">=3.11,<3.15"
-    assert "python-trueconf-bot>=1.5.3,<2" in project_data["project"]["dependencies"]
+    assert "python-trueconf-bot>=1.5.6,<2" in project_data["project"]["dependencies"]
     assert "mistune>=3,<4" in project_data["project"]["dependencies"]
     assert manifest["python_dependencies"] == [
         "mistune>=3,<4",
-        "python-trueconf-bot>=1.5.3,<2",
+        "python-trueconf-bot>=1.5.6,<2",
     ]
     assert "hermes-agent==0.21.0" not in project_data["dependency-groups"]["dev"]
     assert project_data["tool"]["uv"]["package"] is False
@@ -144,7 +144,7 @@ print(json.dumps({
         "label": "TrueConf",
         "source": "plugin",
         "required_env": ["TRUECONF_SERVER", "TRUECONF_USERNAME", "TRUECONF_PASSWORD"],
-        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.3,<2",
+        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.6,<2",
         "allowed_users_env": "TRUECONF_ALLOWED_USERS",
         "allow_all_env": "TRUECONF_ALLOW_ALL_USERS",
         "max_message_length": 4096,
@@ -292,7 +292,7 @@ print(json.dumps({
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "available": False,
-        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.3,<2",
+        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.6,<2",
         "has_installer": True,
         "sdk_imported": False,
     }
@@ -366,7 +366,7 @@ print(json.dumps({
         "installed": True,
         "calls": [
             {
-                "specs": ["mistune>=3,<4", "python-trueconf-bot>=1.5.3,<2"],
+                "specs": ["mistune>=3,<4", "python-trueconf-bot>=1.5.6,<2"],
                 "timeout": 300,
             }
         ],
@@ -440,7 +440,7 @@ print(json.dumps({
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "available": False,
-        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.3,<2",
+        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.6,<2",
     }
 
 
@@ -499,7 +499,7 @@ print(json.dumps({
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "available": False,
-        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.3,<2",
+        "install_hint": "Install mistune>=3,<4 and python-trueconf-bot>=1.5.6,<2",
     }
 
 

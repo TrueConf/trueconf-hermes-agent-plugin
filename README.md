@@ -47,8 +47,8 @@ messages. When speech recognition is enabled, Hermes transcribes voice
 messages using local `faster-whisper`.[^voice]
 
 This guide covers installing and configuring **plugin 1.0.0**. The plugin
-targets **Hermes Agent v0.21.0**; compatibility with other Hermes versions
-has not yet been tested.
+targets **Hermes Agent v0.21.0 and v0.23.4**; compatibility with other Hermes
+versions has not yet been tested.
 
 ## Contents
 
@@ -83,7 +83,7 @@ You will need:
 > Run the commands in this guide in a terminal on the computer running Hermes.
 > Do not send them to the bot in TrueConf.
 
-The connection to TrueConf uses `python-trueconf-bot` version `>=1.5.3,<2`.
+The connection to TrueConf uses `python-trueconf-bot` version `>=1.5.6,<2`.
 Hermes normally installs the required dependencies automatically when the
 gateway starts.[^dependencies]
 
@@ -416,11 +416,11 @@ Known limitations to keep in mind:
 
 | Limitation | What it means |
 |---|---|
-| Only Hermes v0.21.0 has been tested | Compatibility with other Hermes versions is not guaranteed. |
-| SDK `>=1.5.3,<2` | Earlier `python-trueconf-bot` versions and the 2.x series are unsupported. |
+| Tested with Hermes v0.21.0 and v0.23.4 | Compatibility with other Hermes versions is not guaranteed. |
+| SDK `>=1.5.6,<2` | Earlier `python-trueconf-bot` versions and the 2.x series are unsupported. |
 | Outgoing video and voice messages | Delivered as file attachments rather than dedicated TrueConf video or voice messages. |
 | Maximum 4096 visible characters per message | Long replies are automatically split into a chain. Attachment captions are not split. |
-| Media-only delivery without text | Hermes v0.21.0 rejects it before calling a third-party standalone sender. The plugin's own handler supports it. |
+| Media-only delivery without text | Hermes v0.21.0 rejects it before calling a third-party standalone sender. Hermes v0.23.4 delivers it through the plugin's registered standalone send policy. The plugin's own handler supports it on both. |
 | Incoming attachments: up to 128 MiB by default | Controlled by `gateway.max_inbound_media_bytes`; `0` disables the limit. Increasing it raises memory usage. |
 | Stickers | Outgoing WebP uses the sticker API; incoming stickers arrive as ordinary attachments. |
 | Favorites, threads, and topics | Unsupported as delivery targets. |
@@ -454,13 +454,13 @@ hermes logs gateway -n 100
 Run this command **in the same Python environment that runs Hermes**:
 
 ```bash
-python -m pip install "mistune>=3,<4" "python-trueconf-bot>=1.5.3,<2"
+python -m pip install "mistune>=3,<4" "python-trueconf-bot>=1.5.6,<2"
 ```
 
 If Hermes was installed through `uv tool`, inject the dependencies into its environment:
 
 ```bash
-uv tool inject hermes-agent "mistune>=3,<4" "python-trueconf-bot>=1.5.3,<2"
+uv tool inject hermes-agent "mistune>=3,<4" "python-trueconf-bot>=1.5.6,<2"
 ```
 
 After installation, restart the gateway and repeat the plugin check.
@@ -549,7 +549,7 @@ For user configuration of release 1.0.0, follow this guide.
 
 The project is licensed under [BSD-3-Clause-Clear](LICENSE).
 
-[^dependencies]: Automatic installation depends on the Hermes `security.allow_lazy_installs` setting. The plugin checks the SDK and Mistune versions when the platform starts and, if needed, installs them into the gateway environment. If installation is disallowed or fails, install the dependencies manually. The manifest's `python_dependencies` field does not install packages by itself.
+[^dependencies]: On Hermes v0.21.x, automatic installation depends on the `security.allow_lazy_installs` setting: the plugin checks the SDK and Mistune versions when the platform starts and, if needed, installs them into the gateway environment. On Hermes v0.23.4+, the Hermes package manager installs the dependencies declared in `plugin.yaml`/`pyproject.toml` when the plugin is installed, enabled, or updated; if they are missing, re-enable the plugin or run `hermes pm repair` and restart Hermes. If installation is disallowed or fails, install the dependencies manually.
 
 [^tls]: TLS protects the connection; certificate verification confirms that you are connected to the intended server. During installation, `TRUECONF_VERIFY_SSL` accepts `true`, `false`, or a path to a readable CA bundle. For a private PKI, use its CA bundle and keep verification enabled.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import ssl
 import sys
@@ -85,6 +86,7 @@ class _ExecApprovalPromptView:
     text: str
     actions: list[tuple[str, str, Any]]
     metadata: dict[str, Any] | None = None
+    request_id: str | None = None
 
 
 def _split_safe_chunks(html: str) -> list[str]:
@@ -465,12 +467,13 @@ class TrueConfAdapter(BasePlatformAdapter):
         chat_id: str,
         command: str,
         session_key: str,
-        description: str = "dangerous command",
+        description: str | None = None,
         metadata: dict[str, Any] | None = None,
         *,
         allow_permanent: bool = True,
         allow_session: bool = True,
         smart_denied: bool = False,
+        request_id: str | None = None,
     ) -> SendResult:
         """Render Hermes' dangerous-command approval as TrueConf buttons.
 
@@ -482,16 +485,31 @@ class TrueConfAdapter(BasePlatformAdapter):
         """
         base_send = getattr(super(), "send_exec_approval", None)
         if base_send is not None:
-            return await base_send(
-                chat_id=chat_id,
-                command=command,
-                session_key=session_key,
-                description=description,
-                metadata=metadata,
-                allow_permanent=allow_permanent,
-                allow_session=allow_session,
-                smart_denied=smart_denied,
-            )
+            kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "command": command,
+                "session_key": session_key,
+                "description": description,
+                "metadata": metadata,
+                "allow_permanent": allow_permanent,
+                "allow_session": allow_session,
+                "smart_denied": smart_denied,
+            }
+            try:
+                parameters = inspect.signature(base_send).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            if request_id is not None and (
+                "request_id" in parameters
+                or any(
+                    parameter.kind is inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()
+                )
+            ):
+                kwargs["request_id"] = request_id
+            return await base_send(**kwargs)
+        if description is None:
+            description = "dangerous command"
         choices = [("Allow once", "once", ButtonStyle.SUCCESS)]
         if allow_session:
             choices.append(("Allow session", "session", ButtonStyle.SUCCESS))
@@ -510,6 +528,7 @@ class TrueConfAdapter(BasePlatformAdapter):
             text=text,
             actions=choices,
             metadata=metadata,
+            request_id=request_id,
         )
         return await self._send_exec_approval_prompt(prompt)
 
@@ -519,21 +538,23 @@ class TrueConfAdapter(BasePlatformAdapter):
         Hermes routes every approval through this hook on newer versions: its
         ``supports_exec_approval_buttons`` capability check treats the adapter as
         button-capable only when this method overrides the base implementation.
-        A press resolves via ``tools.approval.resolve_gateway_approval`` — the
-        same API the button click handler already uses.
+        A press resolves via ``tools.approval.resolve_gateway_approval_card`` when
+        Hermes supplied a card request id, else the legacy FIFO resolver.
         """
         choices = [
             (label, choice, self._EA_BUTTON_STYLES.get(style, ButtonStyle.SUCCESS))
             for label, choice, style in prompt.actions
         ]
+        card_request_id = getattr(prompt, "request_id", None)
         return await self._send_button_prompt(
             chat_id=prompt.chat_id,
             text=prompt.text,
             kind="approval",
-            request_id=self._next_button_id("approval"),
+            request_id=card_request_id or self._next_button_id("approval"),
             session_key=prompt.session_key,
             choices=choices,
             metadata=prompt.metadata,
+            extra_state={"card_request_id": card_request_id} if card_request_id else None,
         )
 
     async def send_slash_confirm(
@@ -619,7 +640,8 @@ class TrueConfAdapter(BasePlatformAdapter):
                 error_kind="unknown",
                 retryable=False,
             )
-        if await self._chat_is_group(chat_id):
+        is_group = await self._chat_is_group(chat_id)
+        if is_group:
             return await self._send_text_prompt(
                 chat_id=chat_id,
                 text=text,
@@ -641,7 +663,11 @@ class TrueConfAdapter(BasePlatformAdapter):
         ]
         rows = [buttons[index : index + 8] for index in range(0, len(buttons), 8)]
         state_key = (kind, request_id)
-        state = {"chat_id": str(chat_id), "session_key": session_key}
+        state = {
+            "chat_id": str(chat_id),
+            "chat_type": "dm",
+            "session_key": session_key,
+        }
         if extra_state:
             state.update(extra_state)
         self._button_state[state_key] = state
@@ -1202,21 +1228,28 @@ class TrueConfAdapter(BasePlatformAdapter):
 
     async def _process_trueconf_message(self, message: Any) -> None:
         is_plain_text = message.type is TrueConfMessageType.PLAIN_MESSAGE
-        is_forwarded = message.type is TrueConfMessageType.FORWARDED_MESSAGE
-        is_location = message.type is TrueConfMessageType.LOCATION
+        content_message = message
+        while content_message.forwarded_message is not None:
+            content_message = content_message.forwarded_message
+        is_forwarded = content_message is not message
+        content_type = content_message.type
         inbound_text: str | None = None
         if is_plain_text:
             inbound_text = message.text
-        elif is_forwarded:
-            forwarded_text = getattr(message.content, "text", None)
+        elif content_type is TrueConfMessageType.PLAIN_MESSAGE:
+            forwarded_text = content_message.text
             if isinstance(forwarded_text, str) and forwarded_text:
-                inbound_text = f"[Forwarded message]\n{forwarded_text}"
-        elif is_location:
-            latitude = getattr(message.content, "latitude", None)
-            longitude = getattr(message.content, "longitude", None)
+                inbound_text = (
+                    f"[Forwarded message]\n{forwarded_text}"
+                    if is_forwarded
+                    else forwarded_text
+                )
+        elif content_type is TrueConfMessageType.LOCATION:
+            latitude = getattr(content_message.content, "latitude", None)
+            longitude = getattr(content_message.content, "longitude", None)
             if latitude is not None and longitude is not None:
                 parts = ["[The user shared a location pin.]"]
-                title = getattr(message.content, "title", None)
+                title = getattr(content_message.content, "title", None)
                 if isinstance(title, str) and title:
                     parts.append(f"Venue: {title}")
                 parts.extend(
@@ -1230,16 +1263,18 @@ class TrueConfAdapter(BasePlatformAdapter):
                     )
                 )
                 inbound_text = "\n".join(parts)
+                if is_forwarded:
+                    inbound_text = f"[Forwarded message]\n{inbound_text}"
         document = None
         photo = None
         video = None
         voice = None
         generic_audio = None
-        if message.type is TrueConfMessageType.ATTACHMENT:
-            document = message.document
-            photo = message.photo
-            video = message.video
-            content_mime = getattr(message.content, "mime_type", "")
+        if content_type is TrueConfMessageType.ATTACHMENT:
+            document = content_message.document
+            photo = content_message.photo
+            video = content_message.video
+            content_mime = getattr(content_message.content, "mime_type", "")
             if (
                 document is None
                 and photo is None
@@ -1247,9 +1282,9 @@ class TrueConfAdapter(BasePlatformAdapter):
                 and isinstance(content_mime, str)
                 and content_mime.startswith("audio/")
             ):
-                generic_audio = message.content
-        elif message.type is TrueConfMessageType.VOICE_MESSAGE:
-            voice = message.voice
+                generic_audio = content_message.content
+        elif content_type is TrueConfMessageType.VOICE_MESSAGE:
+            voice = content_message.voice
         attachment = photo or video or document or generic_audio or voice
         if inbound_text is None and attachment is None:
             _LOGGER.debug(
@@ -1321,7 +1356,9 @@ class TrueConfAdapter(BasePlatformAdapter):
         if inbound_text is not None:
             text = inbound_text
             message_type = (
-                HermesMessageType.LOCATION if is_location else HermesMessageType.TEXT
+                HermesMessageType.LOCATION
+                if content_type is TrueConfMessageType.LOCATION
+                else HermesMessageType.TEXT
             )
             media_kind = ""
             attachment_name = ""
@@ -1351,6 +1388,9 @@ class TrueConfAdapter(BasePlatformAdapter):
             message_type = HermesMessageType.DOCUMENT
             media_kind = "document"
             unavailable_text = f"Document unavailable: {attachment_name}"
+        if is_forwarded and inbound_text is None:
+            text = f"[Forwarded message]\n{text}"
+            unavailable_text = f"[Forwarded message]\n{unavailable_text}"
         media_urls: list[str] = []
         media_types: list[str] = []
         if attachment is not None and authorized is True:
@@ -1477,12 +1517,50 @@ class TrueConfAdapter(BasePlatformAdapter):
         if state is None or str(callback_chat) != state["chat_id"]:
             await self._answer_callback(callback, "This prompt has expired")
             return
+        from_user = callback.from_user
+        clicker_id = getattr(from_user, "id", None) if from_user is not None else None
+        if from_user is not None:
+            check = self._early_authorization_check
+            authorized = False
+            if isinstance(clicker_id, str) and clicker_id and check is not None:
+                try:
+                    authorized = (
+                        check(clicker_id, state.get("chat_type", "dm"), state["chat_id"])
+                        is True
+                    )
+                except Exception:
+                    authorized = False
+            if not authorized:
+                await self._answer_callback(
+                    callback, "You are not allowed to use this button"
+                )
+                return
+        refusal = self._callback_refusal(kind, state, request_id, choice, clicker_id)
+        if refusal is not None:
+            await self._answer_callback(callback, refusal)
+            return
 
         if kind == "approval":
             self._button_state.pop((kind, request_id), None)
-            from tools.approval import resolve_gateway_approval
+            card_request_id = state.get("card_request_id")
+            resolved = 0
+            if card_request_id:
+                try:
+                    from tools.approval import resolve_gateway_approval_card
+                except ImportError:
+                    card_request_id = None
+                else:
+                    resolved = resolve_gateway_approval_card(
+                        state["session_key"],
+                        choice,
+                        card_request_id,
+                        actor_id=clicker_id,
+                        extra=getattr(self.config, "extra", None),
+                    )
+            if not card_request_id:
+                from tools.approval import resolve_gateway_approval
 
-            resolved = resolve_gateway_approval(state["session_key"], choice)
+                resolved = resolve_gateway_approval(state["session_key"], choice)
             if resolved:
                 self.resume_typing_for_chat(state["chat_id"])
             await self._answer_callback(
@@ -1548,6 +1626,52 @@ class TrueConfAdapter(BasePlatformAdapter):
                 callback,
                 response[:120] if resolved else "This prompt has expired",
             )
+
+    def _callback_refusal(
+        self,
+        kind: str,
+        state: dict[str, Any],
+        request_id: str,
+        choice: str,
+        clicker_id: Any,
+    ) -> str | None:
+        """Use Hermes' approval-actor policy when the running Hermes provides it."""
+
+        if not isinstance(clicker_id, str) or not clicker_id:
+            return None
+        try:
+            from gateway import approval_actor
+        except ImportError:
+            return None
+        extra = getattr(self.config, "extra", None)
+        try:
+            if kind == "approval":
+                refusal = approval_actor.approval_refusal(
+                    state["session_key"],
+                    clicker_id,
+                    request_id=request_id,
+                    extra=extra,
+                    choice=choice,
+                )
+            elif kind == "slash":
+                refusal = approval_actor.slash_confirm_refusal(
+                    state["session_key"], request_id, clicker_id, extra=extra
+                )
+            elif kind == "clarify":
+                refusal = approval_actor.clarify_refusal(
+                    request_id, clicker_id, extra=extra
+                )
+            else:
+                return None
+        except Exception:
+            _LOGGER.debug("TrueConf callback authority check failed", exc_info=True)
+            return None
+        if refusal is None:
+            return None
+        refusal_text = getattr(approval_actor, "refusal_text", None)
+        if callable(refusal_text):
+            return refusal_text(refusal)
+        return "You are not allowed to use this button"
 
     async def _answer_callback(self, callback: Any, text: str) -> None:
         # TODO(trueconf): buttons are sent without wait_reply, so the server

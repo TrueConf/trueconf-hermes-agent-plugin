@@ -11,9 +11,9 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-MINIMUM_SDK_VERSION = "1.5.3"
+MINIMUM_SDK_VERSION = "1.5.6"
 MAXIMUM_SDK_VERSION = "2"
-SDK_REQUIREMENT = "python-trueconf-bot>=1.5.3,<2"
+SDK_REQUIREMENT = "python-trueconf-bot>=1.5.6,<2"
 MINIMUM_MISTUNE_VERSION = "3"
 MAXIMUM_MISTUNE_VERSION = "4"
 MISTUNE_REQUIREMENT = "mistune>=3,<4"
@@ -76,10 +76,19 @@ def _runtime_dependencies_available() -> bool:
 
 
 def _ensure_runtime_dependencies() -> bool:
-    """Install Plugin dependencies through Hermes' lazy dependency pipeline."""
+    """Make Plugin runtime dependencies available on supported Hermes layouts."""
 
     if _runtime_dependencies_available():
         return True
+
+    if find_spec("pm") is not None:
+        _LOGGER.warning(
+            "TrueConf Plugin dependencies (%s) are missing; this Hermes version installs "
+            "plugin dependencies through its package manager. Install or re-enable the "
+            "plugin with `hermes plugins install`, or run `hermes pm repair`, then restart Hermes.",
+            ", ".join(PLUGIN_REQUIREMENTS),
+        )
+        return False
 
     try:
         from tools.lazy_deps import install_specs
@@ -546,25 +555,46 @@ async def _standalone_send(
         await adapter.disconnect()
 
 
+def _standalone_send_policy() -> Any | None:
+    """Return Hermes' standalone send policy when this Hermes version provides it."""
+
+    try:
+        from gateway.platform_registry import PlatformEntry
+        from gateway.platforms.send_targets import StandaloneSendPolicy
+    except ImportError:
+        return None
+    try:
+        known_fields = {field.name for field in PlatformEntry.__dataclass_fields__.values()}
+    except AttributeError:
+        return None
+    if "standalone_send" not in known_fields:
+        return None
+    return StandaloneSendPolicy(
+        label="TrueConf",
+        media=True,
+        forward_force_document=True,
+    )
+
+
 def register(ctx: Any) -> None:
     """Register the TrueConf platform through Hermes' public plugin context."""
 
-    ctx.register_platform(
-        name="trueconf",
-        label="TrueConf",
-        adapter_factory=_create_adapter,
-        check_fn=_runtime_dependencies_available,
-        ensure_deps_fn=_ensure_runtime_dependencies,
-        validate_config=_validate_config,
-        is_connected=_is_connected,
-        required_env=["TRUECONF_SERVER", "TRUECONF_USERNAME", "TRUECONF_PASSWORD"],
-        install_hint=SDK_INSTALL_HINT,
-        setup_fn=_interactive_setup,
-        allowed_users_env="TRUECONF_ALLOWED_USERS",
-        allow_all_env="TRUECONF_ALLOW_ALL_USERS",
-        max_message_length=4096,
-        emoji="📹",
-        platform_hint=(
+    registration: dict[str, Any] = {
+        "name": "trueconf",
+        "label": "TrueConf",
+        "adapter_factory": _create_adapter,
+        "check_fn": _runtime_dependencies_available,
+        "ensure_deps_fn": _ensure_runtime_dependencies,
+        "validate_config": _validate_config,
+        "is_connected": _is_connected,
+        "required_env": ["TRUECONF_SERVER", "TRUECONF_USERNAME", "TRUECONF_PASSWORD"],
+        "install_hint": SDK_INSTALL_HINT,
+        "setup_fn": _interactive_setup,
+        "allowed_users_env": "TRUECONF_ALLOWED_USERS",
+        "allow_all_env": "TRUECONF_ALLOW_ALL_USERS",
+        "max_message_length": 4096,
+        "emoji": "📹",
+        "platform_hint": (
             "You are chatting through TrueConf. Write TrueConf Markdown: "
             "**bold**, *italic*, __underline__, ~~strikethrough~~, "
             "[label](https://example.com), headings, lists, and "
@@ -579,9 +609,13 @@ def register(ctx: Any) -> None:
             "Messages are limited to 4096 visible characters and are "
             "automatically split into multiple chained messages when longer."
         ),
-        env_enablement_fn=_env_enablement,
-        apply_yaml_config_fn=_apply_yaml_config,
-        cron_deliver_env_var="TRUECONF_HOME_CHANNEL",
-        parse_target_ref_fn=_parse_target_ref,
-        standalone_sender_fn=_standalone_send,
-    )
+        "env_enablement_fn": _env_enablement,
+        "apply_yaml_config_fn": _apply_yaml_config,
+        "cron_deliver_env_var": "TRUECONF_HOME_CHANNEL",
+        "parse_target_ref_fn": _parse_target_ref,
+        "standalone_sender_fn": _standalone_send,
+    }
+    policy = _standalone_send_policy()
+    if policy is not None:
+        registration["standalone_send"] = policy
+    ctx.register_platform(**registration)

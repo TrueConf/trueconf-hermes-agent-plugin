@@ -14,6 +14,16 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _send_message_tool():
+    """Import Hermes' cross-platform send entry point on pre- and post-0.23 layouts."""
+
+    try:
+        from gateway.outbound.send import send_message_tool
+    except ImportError:
+        from tools.send_message_tool import send_message_tool
+    return send_message_tool
+
+
 @pytest.fixture
 def registered_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     hermes_home = tmp_path / "hermes-home"
@@ -1493,7 +1503,7 @@ def test_public_hermes_send_uses_standalone_trueconf_without_gateway_adapter(
     registered_plugin,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tools.send_message_tool import send_message_tool
+    send_message_tool = _send_message_tool()
     from trueconf.types.responses.send_message_response import SendMessageResponse
 
     monkeypatch.setenv("TRUECONF_USERNAME", "bot")
@@ -1532,7 +1542,7 @@ def test_public_hermes_send_delivers_media_through_standalone_trueconf(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from tools.send_message_tool import send_message_tool
+    send_message_tool = _send_message_tool()
     from trueconf.types.responses.send_file_response import SendFileResponse
     from trueconf.types.responses.send_message_response import SendMessageResponse
 
@@ -1582,6 +1592,54 @@ def test_public_hermes_send_delivers_media_through_standalone_trueconf(
         ("text", "Detached report"),
         ("image", "cron-image.png"),
     ]
+    assert image.read_bytes() == b"caller-owned image"
+    assert bot.shutdown_calls == 1
+
+
+def test_public_hermes_send_delivers_media_only_when_standalone_policy_exists(
+    registered_plugin,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    entry = registered_plugin.get("trueconf")
+    if getattr(entry, "standalone_send", None) is None:
+        pytest.skip("Hermes version has no StandaloneSendPolicy registry field")
+    send_message_tool = _send_message_tool()
+    from trueconf.types.responses.send_file_response import SendFileResponse
+
+    monkeypatch.setenv("TRUECONF_USERNAME", "bot")
+    monkeypatch.setenv("TRUECONF_PASSWORD", "secret")
+    monkeypatch.setenv("TRUECONF_SERVER", "video.example.com")
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: None)
+    image = tmp_path / "cron-only-image.png"
+    image.write_bytes(b"caller-owned image")
+    bot = ControlledBot()
+    operations = []
+
+    async def send_photo(**kwargs):
+        operations.append(("image", kwargs["file"].file_name))
+        return SendFileResponse(
+            chat_id=kwargs["chat_id"],
+            message_id="detached-image",
+            file_id="detached-file",
+            timestamp=1_788_000_000_124,
+        )
+
+    bot.send_photo = send_photo
+    install_bot(monkeypatch, bot)
+    result = json.loads(
+        send_message_tool(
+            {
+                "target": "trueconf:Exact-Cron-Chat",
+                "message": f"MEDIA:{image}",
+            }
+        )
+    )
+
+    assert result["success"] is True
+    assert result["message_id"] == "detached-image"
+    assert result["media_delivered"] is True
+    assert operations == [("image", "cron-only-image.png")]
     assert image.read_bytes() == b"caller-owned image"
     assert bot.shutdown_calls == 1
 
@@ -2032,16 +2090,59 @@ def _sdk_forwarded_message(
     from trueconf.enums import EnvelopeAuthorType, MessageType
     from trueconf.types import Message
     from trueconf.types.author_box import EnvelopeAuthor, EnvelopeBox
+    from trueconf.types.content.forward_message import ForwardMessage
     from trueconf.types.content.text import TextContent
 
-    forwarded = Message(
+    forwarded = ForwardMessage(
         chat=_sdk_chat("Original-Chat", title="Original chat"),
         timestamp=1_787_000_000_123,
         type=MessageType.PLAIN_MESSAGE,
         author=EnvelopeAuthor(id="original@video.example", type=EnvelopeAuthorType.USER),
-        box=EnvelopeBox(id=6, position="inbox"),
         content=TextContent(text=text, parse_mode="text"),
         message_id="original-message",
+        is_edited=False,
+    )
+    return Message(
+        chat=_sdk_chat(chat_id),
+        timestamp=1_788_000_000_123,
+        type=MessageType.FORWARDED_MESSAGE,
+        author=EnvelopeAuthor(id=author_id, type=EnvelopeAuthorType.USER),
+        box=EnvelopeBox(id=7, position="inbox"),
+        content=forwarded,
+        message_id=message_id,
+        is_edited=False,
+    ).bind(bot)
+
+
+def _sdk_forwarded_attachment_message(
+    bot,
+    *,
+    chat_id: str,
+    author_id: str,
+    message_id: str,
+    file_id: str,
+    file_name: str,
+    file_size: int,
+    mime_type: str,
+):
+    from trueconf.enums import EnvelopeAuthorType, MessageType
+    from trueconf.types import Message
+    from trueconf.types.author_box import EnvelopeAuthor, EnvelopeBox
+    from trueconf.types.content.attachment import AttachmentContent
+    from trueconf.types.content.forward_message import ForwardMessage
+
+    forwarded = ForwardMessage(
+        chat=_sdk_chat("Original-Chat", title="Original chat"),
+        timestamp=1_787_000_000_123,
+        type=MessageType.ATTACHMENT,
+        author=EnvelopeAuthor(id="original@video.example", type=EnvelopeAuthorType.USER),
+        content=AttachmentContent(
+            file_id=file_id,
+            file_name=file_name,
+            file_size=file_size,
+            mime_type=mime_type,
+        ),
+        message_id="original-attachment",
         is_edited=False,
     )
     return Message(
@@ -2247,6 +2348,70 @@ async def _forwarded_text_or_location_reaches_hermes(
     assert len(events) == 1
     assert events[0].message_type.name == expected_type
     assert events[0].text == expected_text
+    await adapter.disconnect()
+
+
+def test_forwarded_attachment_is_downloaded_and_reaches_hermes(
+    registered_plugin,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_forwarded_attachment(registered_plugin, monkeypatch))
+
+
+async def _forwarded_attachment(registered_plugin, monkeypatch) -> None:
+    from gateway.platforms.base import MessageType
+
+    monkeypatch.setenv("TRUECONF_USERNAME", "bot")
+    monkeypatch.setenv("TRUECONF_PASSWORD", "secret")
+    sdk_handler = _capture_public_sdk_message_handler(monkeypatch)
+    bot = ControlledBot()
+    payload = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    downloads = []
+
+    async def get_user_display_name(_user_id):
+        return SimpleNamespace(display_name="Lev")
+
+    async def download_file_by_id(file_id, dest_path=None):
+        downloads.append((file_id, dest_path))
+        return payload
+
+    bot.get_user_display_name = get_user_display_name
+    bot.download_file_by_id = download_file_by_id
+    install_bot(monkeypatch, bot)
+    adapter = create_adapter(registered_plugin)
+    adapter.set_authorization_check(lambda _user, _kind, _chat: True)
+    events = []
+    delivered = asyncio.Event()
+
+    async def on_message(event):
+        events.append(event)
+        delivered.set()
+
+    adapter.set_message_handler(on_message)
+    assert await adapter.connect() is True
+
+    await sdk_handler["handler"](
+        _sdk_forwarded_attachment_message(
+            bot,
+            chat_id="Forwarded-Files",
+            author_id="Lev@Video.Example",
+            message_id="forwarded-file-message",
+            file_id="forwarded-file-17",
+            file_name="Мы на связи (Remastered).wav",
+            file_size=len(payload),
+            mime_type="audio/wav",
+        )
+    )
+    await asyncio.wait_for(delivered.wait(), timeout=1)
+
+    assert downloads == [("forwarded-file-17", None)]
+    assert len(events) == 1
+    event = events[0]
+    assert event.message_type is MessageType.DOCUMENT
+    assert event.text == "[Forwarded message]\nDocument: Мы на связи (Remastered).wav"
+    assert event.media_types == ["audio/wav"]
+    assert len(event.media_urls) == 1
+    assert Path(event.media_urls[0]).read_bytes() == payload
     await adapter.disconnect()
 
 
@@ -4105,6 +4270,7 @@ async def _clarify_buttons_resolve(registered_plugin, monkeypatch) -> None:
         custom_data = "clarify:clarify-7:1"
         command_id = "cb-1"
         chat = SimpleNamespace(chat_id="chat-1")
+        from_user = None
 
         async def answer(self, **kwargs):
             answers.append(kwargs["text"])
@@ -4113,6 +4279,86 @@ async def _clarify_buttons_resolve(registered_plugin, monkeypatch) -> None:
 
     assert resolved == [("clarify-7", "Production")]
     assert answers == ["Production"]
+    await adapter.disconnect()
+
+
+def test_button_click_authorizes_from_user_when_reported(
+    registered_plugin,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_button_click_authorization(registered_plugin, monkeypatch))
+
+
+async def _button_click_authorization(registered_plugin, monkeypatch) -> None:
+    from tools import clarify_gateway
+    from trueconf.types.responses.send_message_response import SendMessageResponse
+
+    monkeypatch.setenv("TRUECONF_USERNAME", "bot")
+    monkeypatch.setenv("TRUECONF_PASSWORD", "secret")
+    bot = ControlledBot()
+
+    async def send_message(**kwargs):
+        return SendMessageResponse(
+            chat_id=kwargs["chat_id"],
+            message_id="prompt-1",
+            timestamp=1_788_000_000_123,
+        )
+
+    bot.send_message = send_message
+    install_bot(monkeypatch, bot)
+    adapter = create_adapter(registered_plugin)
+    auth_calls = []
+
+    def check(user_id, chat_type, chat_id):
+        auth_calls.append((user_id, chat_type, chat_id))
+        return user_id == "allowed@video.example.com"
+
+    adapter.set_authorization_check(check)
+    assert await adapter.connect() is True
+    resolved = []
+    monkeypatch.setattr(
+        clarify_gateway,
+        "resolve_gateway_clarify",
+        lambda clarify_id, response: resolved.append((clarify_id, response)) or True,
+    )
+    result = await adapter.send_clarify(
+        "chat-1",
+        "Which environment?",
+        ["Staging", "Production"],
+        "clarify-7",
+        "session-1",
+    )
+    assert result.success is True
+
+    answers = []
+
+    class Callback:
+        command = "hermes"
+        custom_data = "clarify:clarify-7:1"
+        command_id = "cb-1"
+        chat = SimpleNamespace(chat_id="chat-1")
+
+        def __init__(self, user_id):
+            self.from_user = SimpleNamespace(id=user_id)
+
+        async def answer(self, **kwargs):
+            answers.append(kwargs["text"])
+
+    await adapter._handle_trueconf_callback(
+        Callback("intruder@video.example.com"), adapter._generation
+    )
+    assert resolved == []
+    assert answers == ["You are not allowed to use this button"]
+
+    await adapter._handle_trueconf_callback(
+        Callback("allowed@video.example.com"), adapter._generation
+    )
+    assert resolved == [("clarify-7", "Production")]
+    assert answers == ["You are not allowed to use this button", "Production"]
+    assert auth_calls == [
+        ("intruder@video.example.com", "dm", "chat-1"),
+        ("allowed@video.example.com", "dm", "chat-1"),
+    ]
     await adapter.disconnect()
 
 
@@ -4168,6 +4414,7 @@ async def _clarify_without_command_id(registered_plugin, monkeypatch) -> None:
         custom_data = "clarify:clarify-8:0"
         command_id = None
         chat = SimpleNamespace(chat_id="chat-1")
+        from_user = None
 
         async def answer(self, **kwargs):
             answered.append(kwargs["text"])
@@ -4176,6 +4423,86 @@ async def _clarify_without_command_id(registered_plugin, monkeypatch) -> None:
 
     assert resolved == [("clarify-8", "Staging")]
     assert answered == []
+    await adapter.disconnect()
+
+
+def test_exec_approval_button_passes_hermes_card_request_id(
+    registered_plugin,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_exec_approval_button_card_request_id(registered_plugin, monkeypatch))
+
+
+async def _exec_approval_button_card_request_id(registered_plugin, monkeypatch) -> None:
+    from tools import approval
+    from trueconf.types.responses.send_message_response import SendMessageResponse
+
+    monkeypatch.setenv("TRUECONF_USERNAME", "bot")
+    monkeypatch.setenv("TRUECONF_PASSWORD", "secret")
+    bot = ControlledBot()
+    sends = []
+
+    async def send_message(**kwargs):
+        sends.append(kwargs)
+        return SendMessageResponse(
+            chat_id=kwargs["chat_id"],
+            message_id="approval-prompt",
+            timestamp=1_788_000_000_123,
+        )
+
+    bot.send_message = send_message
+    install_bot(monkeypatch, bot)
+    adapter = create_adapter(registered_plugin)
+    adapter.set_authorization_check(lambda _user, _kind, _chat: True)
+    assert await adapter.connect() is True
+    calls = []
+    monkeypatch.setattr(
+        approval,
+        "resolve_gateway_approval_card",
+        lambda session_key, choice, request_id, **kwargs: calls.append(
+            (session_key, choice, request_id, kwargs)
+        )
+        or 1,
+        raising=False,
+    )
+
+    result = await adapter.send_exec_approval(
+        "chat-1",
+        "deploy",
+        "session-1",
+        allow_permanent=False,
+        request_id="card-req-1",
+    )
+    assert result.success is True
+    buttons = [button for row in sends[0]["buttons"].buttons for button in row]
+    assert [button.custom_data for button in buttons] == [
+        "approval:card-req-1:once",
+        "approval:card-req-1:session",
+        "approval:card-req-1:deny",
+    ]
+
+    class Callback:
+        command = "hermes"
+        custom_data = "approval:card-req-1:once"
+        command_id = "cb-card"
+        chat = SimpleNamespace(chat_id="chat-1")
+        from_user = None
+
+        async def answer(self, **kwargs):
+            pass
+
+        async def edit_message(self, **kwargs):
+            pass
+
+    await adapter._handle_trueconf_callback(Callback(), adapter._generation)
+    assert calls == [
+        (
+            "session-1",
+            "once",
+            "card-req-1",
+            {"actor_id": None, "extra": adapter.config.extra},
+        )
+    ]
     await adapter.disconnect()
 
 
@@ -4221,10 +4548,10 @@ async def _exec_approval_button_chat_binding(registered_plugin, monkeypatch, cho
     result = await adapter.send_exec_approval("chat-1", "deploy", "session-1", allow_permanent=False)
     assert result.success is True
     buttons = [button for row in sends[0]["buttons"].buttons for button in row]
-    assert [button.text for button in buttons] == [
-        "Allow once",
-        "Allow session",
-        "Deny",
+    assert [button.text.casefold() for button in buttons] == [
+        "allow once",
+        "allow session",
+        "deny",
     ]
 
     answers = []
@@ -4234,6 +4561,7 @@ async def _exec_approval_button_chat_binding(registered_plugin, monkeypatch, cho
         command = "hermes"
         custom_data = next(button.custom_data for button in buttons if button.custom_data.endswith(f":{choice}"))
         command_id = "cb-2"
+        from_user = None
 
         def __init__(self, chat_id):
             self.chat = SimpleNamespace(chat_id=chat_id)
@@ -4544,6 +4872,7 @@ async def _clarify_negative_index(registered_plugin, monkeypatch) -> None:
         custom_data = "clarify:clarify-neg:-1"
         command_id = "cb-neg"
         chat = SimpleNamespace(chat_id="chat-1")
+        from_user = None
 
         async def answer(self, **kwargs):
             answered.append(kwargs["text"])
@@ -4689,8 +5018,8 @@ async def _group_approval_text_fallback(registered_plugin, monkeypatch) -> None:
     assert len(sends) == 1
     assert "buttons" not in sends[0]
     assert "Reply with a number" in sends[0]["text"]
-    assert "1. Allow once" in sends[0]["text"]
-    assert "4. Deny" in sends[0]["text"]
+    assert "1. allow once" in sends[0]["text"].casefold()
+    assert "4. deny" in sends[0]["text"].casefold()
 
     resolved = []
     monkeypatch.setattr(
